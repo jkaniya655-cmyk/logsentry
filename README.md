@@ -51,6 +51,7 @@ Tested on: (date, browser). Only made-up sample data with documentation IP addre
 | 7 | Download CSV after loading sample | File with 6 findings | | |
 
 ## Limitations
+ https://jkaniya655-cmyk.github.io/logsentry/
 - Pattern matching can miss disguised attacks or raise false alarms.
 - Counts cover the whole file and ignore time windows.
 - Only IPv4 addresses and the log styles above are supported.
