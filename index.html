@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>LogSentry: security log analyzer</title>
+<style>
+:root{--bg:#eef2f4;--card:#fff;--ink:#14232e;--line:#c5d1d8;--accent:#0b6e75;--high:#b3261e;--med:#8a5a00;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1b23;--card:#172731;--ink:#e3edf2;--line:#334a58;--accent:#5cc6c9;--high:#ff8a80;--med:#f0bd5a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;padding:24px 16px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:auto}
+h1{margin:0;font-size:2rem}
+textarea{width:100%;height:220px;padding:12px;background:var(--card);color:var(--ink);border:1px solid var(--line);font:13px/1.5 ui-monospace,monospace}
+button,input{font:inherit;margin:8px 8px 0 0}
+button{padding:8px 16px;border:1px solid var(--accent);background:var(--card);color:var(--accent);cursor:pointer}
+#run{background:var(--accent);color:var(--card)}
+.wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;background:var(--card)}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+.High{color:var(--high);font-weight:700}
+.Medium{color:var(--med);font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<h1>LogSentry</h1>
+<p>Paste web server or SSH logs and find signs of attack. Everything runs in your browser, so your logs are never uploaded.</p>
+<textarea id="logs" aria-label="Log lines" placeholder="Paste log lines here, or load the sample"></textarea>
+<div>
+<input type="file" id="file" accept=".log,.txt" aria-label="Open a log file">
+<button id="sample">Load sample</button>
+<button id="run">Analyze logs</button>
+<button id="export">Download CSV</button>
+</div>
+<p id="summary" role="status"></p>
+<div class="wrap"><table>
+<thead><tr><th>Severity</th><th>Threat</th><th>Source IP</th><th>Evidence</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let findings = [];
+
+// Signature rules: a pattern that looks like an attack
+const RULES = [
+  ["SQL injection", "High", /union\s+select|'\s*or\s+'?1'?\s*=\s*'?1|drop\s+table/i],
+  ["Cross-site scripting", "High", /<script|javascript:|onerror\s*=/i],
+  ["Path traversal", "High", /\.\.\/|\/etc\/passwd/i]
+];
+
+function decode(s) {
+  s = s.replace(/\+/g, " ");
+  try { return decodeURIComponent(s); } catch { return s; }
+}
+
+function analyze(text) {
+  const out = [], fails = {}, missing = {};
+  const lines = text.split("\n").filter(l => l.trim());
+  lines.forEach((line, i) => {
+    const ip = (line.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/) || ["unknown"])[0];
+    const add = (threat, sev, why) => out.push({sev, threat, ip, why});
+    const clean = decode(line);
+    for (const [name, sev, re] of RULES)
+      if (re.test(clean)) add(name, sev, "Line " + (i+1) + ": " + clean);
+
+    // Behaviour rules: count repeated events per IP
+    if (/Failed password|"POST \/login[^"]*" 401/.test(line)) {
+      fails[ip] = (fails[ip] || 0) + 1;
+      if (fails[ip] === 5) add("Brute force", "Medium", "5 failed logins, reached on line " + (i+1));
+    }
+    if (/Accepted password|"POST \/login[^"]*" 200/.test(line) && fails[ip] >= 5)
+      add("Possible account takeover", "High", "Login succeeded after " + fails[ip] + " failures, line " + (i+1));
+    if (/" 404 /.test(line)) {
+      missing[ip] = (missing[ip] || 0) + 1;
+      if (missing[ip] === 5) add("Directory scanning", "Medium", "5 missing pages requested, reached on line " + (i+1));
+    }
+  });
+  return {out, count: lines.length};
+}
+
+function render() {
+  const {out, count} = analyze($("logs").value);
+  findings = out;
+  $("rows").textContent = "";
+  for (const f of out) {
+    const tr = $("rows").insertRow();
+    // textContent keeps malicious log text from running as code
+    for (const v of [f.sev, f.threat, f.ip, f.why]) tr.insertCell().textContent = v;
+    tr.cells[0].className = f.sev;
+  }
+  $("summary").textContent = count ? count + " lines checked, " + out.length + " findings." : "Add some log lines first.";
+}
+
+function sample() {
+  const web = (ip, req, code) => ip + ' - - [30/Dec/2026:10:00:00 +0530] "' + req + ' HTTP/1.1" ' + code + ' 512';
+  const lines = [web("192.0.2.10", "GET /index.html", 200)];
+  for (let i = 0; i < 6; i++) lines.push("sshd: Failed password for admin from 203.0.113.5 port 4000 ssh2");
+  lines.push("sshd: Accepted password for admin from 203.0.113.5 port 4000 ssh2");
+  lines.push(web("198.51.100.7", "GET /item?id=1%27+OR+%271%27=%271", 200));
+  lines.push(web("198.51.100.7", "GET /search?q=%3Cscript%3Ealert(1)%3C/script%3E", 200));
+  lines.push(web("198.51.100.7", "GET /view?file=../../etc/passwd", 403));
+  for (const p of ["admin", "backup", "wp-login.php", ".env", "config"]) lines.push(web("198.51.100.99", "GET /" + p, 404));
+  $("logs").value = lines.join("\n");
+  render();
+}
+
+$("run").onclick = render;
+$("sample").onclick = sample;
+$("file").onchange = async e => {
+  if (!e.target.files[0]) return;
+  $("logs").value = await e.target.files[0].text();
+  render();
+};
+$("export").onclick = () => {
+  if (!findings.length) { $("summary").textContent = "No findings to download yet."; return; }
+  // Prefix formula characters so spreadsheets do not execute them
+  const q = v => '"' + String(v).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""') + '"';
+  const csv = ["Severity,Threat,IP,Evidence", ...findings.map(f => [f.sev, f.threat, f.ip, f.why].map(q).join(","))].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
+  a.download = "findings.csv";
+  a.click();
+};
+</script>
+</body>
+</html>
